@@ -41,6 +41,7 @@ interface Quiz {
   description?: string;
   is_active: boolean;
   question_count: number;
+  created_at: string;
 }
 
 const Event = () => {
@@ -51,10 +52,11 @@ const Event = () => {
   
   const [event, setEvent] = useState<Event | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
-  const [quiz, setQuiz] = useState<Quiz | null>(null);
+  const [quizzes, setQuizzes] = useState<Quiz[]>([]);
   const [loading, setLoading] = useState(true);
   const [updatingAttendance, setUpdatingAttendance] = useState<string | null>(null);
   const [showQuizManager, setShowQuizManager] = useState(false);
+  const [selectedQuizId, setSelectedQuizId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user || !profile || (profile.role !== 'admin' && profile.role !== 'superadmin')) {
@@ -94,7 +96,7 @@ const Event = () => {
       if (participantsError) throw participantsError;
       setParticipants(participantsData || []);
 
-      // Fetch quiz for this event
+      // Fetch quizzes for this event
       const { data: quizData, error: quizError } = await supabase
         .from('quizzes')
         .select(`
@@ -102,15 +104,16 @@ const Event = () => {
           quiz_questions(id)
         `)
         .eq('event_id', eventId)
-        .maybeSingle();
+        .order('created_at', { ascending: false });
 
-      if (quizError && quizError.code !== 'PGRST116') throw quizError;
+      if (quizError) throw quizError;
       
       if (quizData) {
-        setQuiz({
-          ...quizData,
-          question_count: quizData.quiz_questions?.length || 0
-        });
+        const quizzesWithCount = quizData.map(quiz => ({
+          ...quiz,
+          question_count: quiz.quiz_questions?.length || 0
+        }));
+        setQuizzes(quizzesWithCount);
       }
     } catch (error: any) {
       toast({
@@ -154,8 +157,8 @@ const Event = () => {
     });
   };
 
-  const generateQuizLink = () => {
-    if (!eventId || !quiz) return;
+  const generateQuizLink = (quizId: string) => {
+    if (!eventId) return;
     
     const baseUrl = window.location.origin;
     const quizUrl = `${baseUrl}/quiz/${eventId}`;
@@ -178,25 +181,18 @@ const Event = () => {
     if (!eventId) return;
     
     try {
-      const { data, error } = await supabase
+      const { error } = await supabase
         .from('quizzes')
         .insert({
           event_id: eventId,
-          title: `${event?.name} Quiz`,
+          title: `${event?.name} Quiz ${quizzes.length + 1}`,
           description: 'Event quiz for participants'
-        })
-        .select()
-        .single();
+        });
 
       if (error) throw error;
       
-      setQuiz({
-        id: data.id,
-        title: data.title,
-        description: data.description,
-        is_active: data.is_active,
-        question_count: 0
-      });
+      // Refresh the entire quiz list
+      fetchEventData();
 
       toast({
         title: "Success",
@@ -320,17 +316,10 @@ const Event = () => {
                 <Link className="w-4 h-4 mr-2" />
                 Copy Check-in Link
               </Button>
-              {quiz ? (
-                <Button onClick={generateQuizLink} variant="outline">
-                  <BookOpen className="w-4 h-4 mr-2" />
-                  Copy Quiz Link
-                </Button>
-              ) : (
-                <Button onClick={createQuiz} variant="outline">
-                  <Plus className="w-4 h-4 mr-2" />
-                  Create Quiz
-                </Button>
-              )}
+              <Button onClick={createQuiz} variant="outline">
+                <Plus className="w-4 h-4 mr-2" />
+                Create Quiz
+              </Button>
             </div>
           </div>
         </div>
@@ -389,48 +378,71 @@ const Event = () => {
         </div>
 
         {/* Quiz Management Section */}
-        {quiz && (
+        {quizzes.length > 0 && (
           <Card className="mb-8">
             <CardHeader>
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="flex items-center">
-                    <BookOpen className="w-5 h-5 mr-2" />
-                    Event Quiz
-                  </CardTitle>
-                  <CardDescription>
-                    {quiz.title} - {quiz.question_count} questions
-                  </CardDescription>
-                </div>
-                <Button 
-                  onClick={() => setShowQuizManager(true)} 
-                  variant="outline"
-                  size="sm"
-                >
-                  <Edit className="w-4 h-4 mr-2" />
-                  Manage Questions
-                </Button>
-              </div>
+              <CardTitle className="flex items-center">
+                <BookOpen className="w-5 h-5 mr-2" />
+                Event Quizzes ({quizzes.length})
+              </CardTitle>
+              <CardDescription>
+                All quizzes created for this event
+              </CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="flex items-center space-x-4">
-                <Badge variant={quiz.is_active ? "default" : "secondary"}>
-                  {quiz.is_active ? "Active" : "Inactive"}
-                </Badge>
-                <span className="text-sm text-muted-foreground">
-                  Quiz URL: {window.location.origin}/quiz/{eventId}
-                </span>
+              <div className="space-y-4">
+                {quizzes.map((quiz) => (
+                  <div key={quiz.id} className="flex items-center justify-between p-4 border rounded-lg">
+                    <div className="flex-1">
+                      <div className="flex items-center space-x-4">
+                        <div>
+                          <h4 className="font-medium">{quiz.title}</h4>
+                          <p className="text-sm text-muted-foreground">
+                            {quiz.question_count} questions • Created {new Date(quiz.created_at).toLocaleDateString()}
+                          </p>
+                        </div>
+                        <Badge variant={quiz.is_active ? "default" : "secondary"}>
+                          {quiz.is_active ? "Active" : "Inactive"}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <Button 
+                        onClick={() => generateQuizLink(quiz.id)} 
+                        variant="outline"
+                        size="sm"
+                      >
+                        <Copy className="w-4 h-4 mr-2" />
+                        Copy Link
+                      </Button>
+                      <Button 
+                        onClick={() => {
+                          setSelectedQuizId(quiz.id);
+                          setShowQuizManager(true);
+                        }} 
+                        variant="outline"
+                        size="sm"
+                      >
+                        <Edit className="w-4 h-4 mr-2" />
+                        Manage
+                      </Button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </CardContent>
           </Card>
         )}
         
         {/* Quiz Manager Dialog */}
-        {quiz && (
+        {selectedQuizId && (
           <QuizManager
-            quizId={quiz.id}
+            quizId={selectedQuizId}
             isOpen={showQuizManager}
-            onClose={() => setShowQuizManager(false)}
+            onClose={() => {
+              setShowQuizManager(false);
+              setSelectedQuizId(null);
+            }}
           />
         )}
 
